@@ -52,9 +52,7 @@ export const objectStoreClient = <Failure>(calls: ResourceCalls<Failure>, resour
   return {
     *getObject(key: string): Effect.fn.Return<GetObjectResult | Refused, Failure | InvalidObjectStoreAnswer> {
       const answer = yield* calls.call({ resource, module, function: "getObject", args: { key } });
-      return yield* Schema.decodeUnknownEffect(getObjectAnswer)(answer).pipe(
-        Effect.mapError(() => new InvalidObjectStoreAnswer({ operation: "getObject" })),
-      );
+      return yield* Schema.decodeUnknownEffect(getObjectAnswer)(answer).pipe(Effect.mapError(() => new InvalidObjectStoreAnswer({ operation: "getObject" })));
     },
     /** One page of the objects whose keys start with `prefix`: the first one, or the one after the page that gave the cursor. */
     *listObjects(prefix: string, maybeCursor: Option.Option<string>): Effect.fn.Return<ListObjectsAnswer, Failure | InvalidObjectStoreAnswer> {

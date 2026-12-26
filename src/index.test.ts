@@ -72,26 +72,43 @@ test("a listing is of every bucket the store shows, and no change moves a bucket
 
 test("calls the resource without a bucket id and returns the download link", async () => {
   const ready = { status: "ready" as const, url: "https://storage.example/object", expiresAt: 1900000000000 };
-  const client = objectStoreClient({
-    *call(input) {
-      expect(input).toStrictEqual({
-        resource: "inputs", module: "buckets", function: "getObject",
-        args: { key: "toolchain/archive.zip" },
-      });
-      return ready;
+  const client = objectStoreClient(
+    {
+      *call(input) {
+        expect(input).toStrictEqual({
+          resource: "inputs",
+          module: "buckets",
+          function: "getObject",
+          args: { key: "toolchain/archive.zip" },
+        });
+        return ready;
+      },
     },
-  }, "inputs");
+    "inputs",
+  );
   expect(await Effect.runPromise(Effect.gen(() => client.getObject("toolchain/archive.zip")))).toEqual(ready);
 });
 
 test("returns a refusal and rejects an invalid download answer", async () => {
   const refusal = { status: "refused" as const, reason: "permission denied" };
-  const refused = objectStoreClient({ *call() { return refusal; } }, "inputs");
+  const refused = objectStoreClient(
+    {
+      *call() {
+        return refusal;
+      },
+    },
+    "inputs",
+  );
   expect(await Effect.runPromise(Effect.gen(() => refused.getObject("archive.zip")))).toEqual(refusal);
 
-  const invalid = objectStoreClient({
-    *call() { return { status: "ready", url: "file:///archive.zip", expiresAt: 1900000000000 }; },
-  }, "inputs");
+  const invalid = objectStoreClient(
+    {
+      *call() {
+        return { status: "ready", url: "file:///archive.zip", expiresAt: 1900000000000 };
+      },
+    },
+    "inputs",
+  );
   const answer = await Effect.runPromise(Effect.result(Effect.gen(() => invalid.getObject("archive.zip"))));
   expect(answer._tag).toBe("Failure");
 });
@@ -100,15 +117,20 @@ test("returns a refusal and rejects an invalid download answer", async () => {
 const parseAnswer = Schema.decodeSync(Schema.fromJsonString(Schema.Unknown));
 
 test("passes the continuation cursor and returns the last page", async () => {
-  const client = objectStoreClient({
-    *call(input) {
-      expect(input).toStrictEqual({
-        resource: "inputs", module: "buckets", function: "listObjects",
-        args: { prefix: "inputs/", cursor: "first-page" },
-      });
-      return parseAnswer('{"status":"listed","objects":[{"key":"inputs/source.zip","size":42}],"cursor":null}');
+  const client = objectStoreClient(
+    {
+      *call(input) {
+        expect(input).toStrictEqual({
+          resource: "inputs",
+          module: "buckets",
+          function: "listObjects",
+          args: { prefix: "inputs/", cursor: "first-page" },
+        });
+        return parseAnswer('{"status":"listed","objects":[{"key":"inputs/source.zip","size":42}],"cursor":null}');
+      },
     },
-  }, "inputs");
+    "inputs",
+  );
   expect(await Effect.runPromise(Effect.gen(() => client.listObjects("inputs/", Option.some("first-page"))))).toEqual({
     status: "listed",
     objects: [{ key: "inputs/source.zip", size: 42 }],
@@ -117,14 +139,20 @@ test("passes the continuation cursor and returns the last page", async () => {
 });
 
 test("lists the first page without a bucket id or cursor, and returns the cursor of the next", async () => {
-  const client = objectStoreClient({
-    *call(input) {
-      expect(input).toStrictEqual({
-        resource: "inputs", module: "buckets", function: "listObjects", args: { prefix: "inputs/" },
-      });
-      return { status: "listed", objects: [], cursor: "first-page" };
+  const client = objectStoreClient(
+    {
+      *call(input) {
+        expect(input).toStrictEqual({
+          resource: "inputs",
+          module: "buckets",
+          function: "listObjects",
+          args: { prefix: "inputs/" },
+        });
+        return { status: "listed", objects: [], cursor: "first-page" };
+      },
     },
-  }, "inputs");
+    "inputs",
+  );
   expect(await Effect.runPromise(Effect.gen(() => client.listObjects("inputs/", Option.none())))).toEqual({
     status: "listed",
     objects: [],
@@ -133,7 +161,14 @@ test("lists the first page without a bucket id or cursor, and returns the cursor
 });
 
 test("rejects a listing answer that says nothing of its cursor", async () => {
-  const client = objectStoreClient({ *call() { return { status: "listed", objects: [] }; } }, "inputs");
+  const client = objectStoreClient(
+    {
+      *call() {
+        return { status: "listed", objects: [] };
+      },
+    },
+    "inputs",
+  );
   const answer = await Effect.runPromise(Effect.result(Effect.gen(() => client.listObjects("inputs/", Option.none()))));
   expect(Result.isFailure(answer)).toBe(true);
 });
