@@ -2,6 +2,7 @@ import { v, type Infer } from "convex/values";
 import {
   defineResourceProvider,
   defineResourceType,
+  missing,
   OPERATION_DEFAULTS,
   segmentedId,
   unavailable,
@@ -22,13 +23,20 @@ export const bucketId = segmentedId({
 
 const bucketSpec = v.object({ account: v.string(), location: v.string(), name: v.string() });
 
+/**
+ * An object's version is the connector's own value (R2's ETag), which callers only compare and pass back. Null stands
+ * for no object at the key.
+ */
+const versionOrNull = v.union(v.string(), v.null());
+const conflict = v.object({ status: v.literal("conflict"), currentVersion: versionOrNull });
+
 export const objectStore = defineResourceProvider({
   kind: "object-store",
   resourceTypes: {
     bucket: defineResourceType({
       module: "buckets",
       label: "Buckets",
-      description: "Buckets whose objects a workflow can list and download",
+      description: "Buckets whose objects a workflow can list, download, write and remove",
       spec: bucketSpec,
       resource: v.object({ id: v.string(), ...bucketSpec.fields }),
       changes: v.object({}),
@@ -41,13 +49,13 @@ export const objectStore = defineResourceProvider({
       },
       listedIn: "everything",
       idAfterChanges: () => "unchanged",
-      permissions: ["read"],
+      permissions: ["read", "write"],
       requires: { get: "read", list: "read", create: "read", update: "read", remove: "read" },
       operations: {
         getObject: {
           ...OPERATION_DEFAULTS,
           args: { key: v.string() },
-          returns: v.union(v.object({ status: v.literal("ready"), url: v.string(), expiresAt: v.number() }), unavailable),
+          returns: v.union(v.object({ status: v.literal("ready"), url: v.string(), expiresAt: v.number(), version: v.string() }), missing, unavailable),
           requires: "read",
         },
         listObjects: {
@@ -56,12 +64,26 @@ export const objectStore = defineResourceProvider({
           returns: v.union(
             v.object({
               status: v.literal("listed"),
-              objects: v.array(v.object({ key: v.string(), size: v.number() })),
+              objects: v.array(v.object({ key: v.string(), size: v.number(), version: v.string() })),
               cursor: v.union(v.string(), v.null()),
             }),
             unavailable,
           ),
           requires: "read",
+        },
+        /** Writes the object only if the key still holds `ifVersion`, or holds nothing when it is null, in one step. */
+        putObject: {
+          ...OPERATION_DEFAULTS,
+          args: { key: v.string(), bytesBase64: v.string(), ifVersion: versionOrNull },
+          returns: v.union(v.object({ status: v.literal("written"), version: v.string() }), conflict, unavailable),
+          requires: "write",
+        },
+        /** Removes the object only if the key still holds `ifVersion`. */
+        removeObject: {
+          ...OPERATION_DEFAULTS,
+          args: { key: v.string(), ifVersion: v.string() },
+          returns: v.union(v.object({ status: v.literal("removed") }), conflict, unavailable),
+          requires: "write",
         },
       },
     }),
@@ -71,3 +93,5 @@ export const objectStore = defineResourceProvider({
 export type ObjectStoreComponentApi<Name extends ComponentName = ComponentName> = ProviderComponentApi<typeof objectStore, Name>;
 export type GetObjectResult = Infer<typeof objectStore.resourceTypes.bucket.operations.getObject.returns>;
 export type ListObjectsResult = Infer<typeof objectStore.resourceTypes.bucket.operations.listObjects.returns>;
+export type PutObjectResult = Infer<typeof objectStore.resourceTypes.bucket.operations.putObject.returns>;
+export type RemoveObjectResult = Infer<typeof objectStore.resourceTypes.bucket.operations.removeObject.returns>;

@@ -1,10 +1,14 @@
 # jive-resource-provider-object-store
 
-The Jive resource provider for object stores: buckets a workflow reads objects from. It defines what every object store
-looks like to Jive: its resource type, the permissions a grant can give on it, and the functions a connector exposes
-for it. A connector for a real system, such as `jive-connector-cloudflare` for R2, implements it, so a workflow step
-downloads from every object store the same way, and the Jive app shows the same name for buckets on every object store
-connector's page. It also ships a typed client a workflow step calls.
+The Jive resource provider for object stores: buckets a workflow reads objects from and writes objects to. It defines
+what every object store looks like to Jive: its resource type, the permissions a grant can give on it, and the functions
+a connector exposes for it. A connector for a real system, such as `jive-connector-cloudflare` for R2, implements it, so
+a workflow step lists, downloads, writes and removes objects the same way on every object store, and the Jive app shows
+the same name for buckets on every object store connector's page. It also ships a typed client a workflow step calls.
+
+Every write is conditional: a step says which version of the object its change was built on, and the write happens
+only if the object is still at that version. Two steps editing the same object therefore never overwrite each other's
+change without knowing; the second one is told the object changed, and gets the version it holds now.
 
 This package extends [`jive-abstract-resource-provider`](https://www.npmjs.com/package/jive-abstract-resource-provider),
 which defines `defineResourceProvider` and builds and validates resource provider contracts with the
@@ -16,19 +20,58 @@ connector belong to [jive-abstract-connector](https://github.com/jive-sh/jive-ab
 
 | Type | Label | Module | Is | Permissions |
 | --- | --- | --- | --- | --- |
-| `bucket` | Buckets | `buckets` | A bucket whose objects a workflow can list and download | `read` (get, list, `getObject`, `listObjects`) |
+| `bucket` | Buckets | `buckets` | A bucket whose objects a workflow can list, download, write and remove | `read` (get, list, `getObject`, `listObjects`), `write` (`putObject`, `removeObject`) |
 
-A bucket binding grants `read` on one bucket id, written `account/location/name`. The location is `default` when the
-store uses its default namespace.
+A bucket binding grants `read`, `write` or both on one bucket id, written `account/location/name`. The location is
+`default` when the store uses its default namespace. `write` covers the objects in a bucket, not the bucket itself.
 
-| Function | Arguments beyond the bucket id | Successful answer |
+| Function | Arguments beyond the bucket id | Answers |
 | --- | --- | --- |
-| `buckets.getObject` | `key` | `{ status: "ready", url, expiresAt }`, with expiry in Unix milliseconds |
-| `buckets.listObjects` | `prefix` and an optional `cursor` | `{ status: "listed", objects: [{ key, size }], cursor }`, with size in bytes and a null cursor on the last page |
+| `buckets.getObject` | `key` | `{ status: "ready", url, expiresAt, version }`, with expiry in Unix milliseconds, or `{ status: "missing" }` |
+| `buckets.listObjects` | `prefix` and an optional `cursor` | `{ status: "listed", objects: [{ key, size, version }], cursor }`, with size in bytes and a null cursor on the last page |
+| `buckets.putObject` | `key`, `bytesBase64` and `ifVersion` | `{ status: "written", version }` with the new version, or `{ status: "conflict", currentVersion }` |
+| `buckets.removeObject` | `key` and `ifVersion` | `{ status: "removed" }`, or `{ status: "conflict", currentVersion }` |
 
-Both functions can return `refused` or `unavailable` with a reason. A download can return HTTP 404 if the object is
-missing. Request a fresh URL when retrying an expired download. The signed URL lets anyone holding it download the
-object until it expires, so keep it out of logs and persisted workflow outputs.
+Every function can also return `refused` or `unavailable` with a reason.
+
+- **Version.** The connector's own value for one state of an object (R2's ETag). Every answer that gives a version
+  gives the same value for the same state. Compare versions only for equality and pass them back; never read meaning
+  into one.
+- **`ifVersion`.** The version a write or removal was built on. `putObject` takes `null` to mean the key must hold no
+  object yet, which is how an object is created. The write or removal happens only if the key holds that version at
+  that moment, as one step.
+- **`conflict`.** The key held something else, so nothing changed. `currentVersion` is the version it holds now, or
+  `null` when it holds no object.
+- **`bytesBase64`.** The object's whole content, base64-encoded. The bytes travel in the call itself, which makes
+  them about a third larger: `jive-abstract-organization` caps a call's arguments at 200,000 bytes, so an object
+  written through an organization can be up to about 149,000 bytes.
+
+Request a fresh URL when retrying an expired download; a download can return HTTP 404 if the object was removed after
+the link was signed. The signed URL lets anyone holding it download the object until it expires, so keep it out of
+logs and persisted workflow outputs.
+
+### Example: two edits of the same object
+
+A step lists `notes/` and sees `notes/today.md` at version `"v1"`. It writes a change built on that version:
+
+```json
+{ "key": "notes/today.md", "bytesBase64": "aGVsbG8K", "ifVersion": "v1" }
+```
+
+The object was still at `"v1"`, so the connector answers:
+
+```json
+{ "status": "written", "version": "v2" }
+```
+
+A second step had also read `"v1"` and now sends its own change with `"ifVersion": "v1"`. The object is at `"v2"`, so
+nothing is written, and the connector answers:
+
+```json
+{ "status": "conflict", "currentVersion": "v2" }
+```
+
+The second step reads the object again, rebuilds its change on `"v2"`, and writes with `"ifVersion": "v2"`.
 
 ## Workflow steps
 
@@ -40,7 +83,7 @@ import { Resources } from "@jive-sh/workflow-platform";
 import { objectStoreClient } from "jive-resource-provider-object-store";
 
 const resources = {
-  inputs: { provider: "object-store", type: "bucket", permissions: ["read"] },
+  inputs: { provider: "object-store", type: "bucket", permissions: ["read", "write"] },
 };
 const access = { services: [Resources.Resources], resources: ["inputs"] };
 
@@ -50,8 +93,29 @@ const bucket = objectStoreClient(calls, "inputs");
 const answer = yield* bucket.getObject(toolchainKey);
 ```
 
-The client's `listObjects(prefix, maybeCursor)` takes and answers its cursor as an Effect `Option`: pass `Option.none()` for the
-first page, then the `nextCursor` of each answer, which is none on the last page.
+Declare only `["read"]` for a step that never writes.
+
+| Method | Answers |
+| --- | --- |
+| `getObject(key)` | `ready` with the download `url`, `expiresAt` and `version`, or `missing` |
+| `listObjects(prefix, maybeCursor)` | `listed` with `objects` (each `key`, `size` and `version`) and `nextCursor` |
+| `putObject(key, bytes, maybeIfVersion)` | `written` with the new `version`, or `conflict` with `existingVersion` |
+| `removeObject(key, ifVersion)` | `removed`, or `conflict` with `existingVersion` |
+
+Each can also answer `refused` or `unavailable` with a reason. What may be absent is an Effect `Option`:
+
+- `listObjects` takes `Option.none()` for the first page, then the `nextCursor` of each answer, which is none on the
+  last page.
+- `putObject` takes `bytes` as a `Uint8Array` and the version the write was built on as `Option.some(version)`, or
+  `Option.none()` to create the key.
+- A `conflict`'s `existingVersion` is none when the key holds no object.
+
+```ts
+const written = yield* bucket.putObject("notes/today.md", new TextEncoder().encode("hello\n"), Option.some(readVersion));
+if (written.status === "conflict") {
+  // Someone changed the object since it was read: read it again and rebuild the change on written.existingVersion.
+}
+```
 
 On `ready`, stream the HTTPS GET on the worker before the URL expires. The organization dispatches the resource call,
 and the connector checks the grant and signs the URL, so the object's bytes go straight from storage to the worker.

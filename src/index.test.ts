@@ -12,17 +12,19 @@ import { bucketId, objectStore, objectStoreClient } from "./index";
 const { bucket } = objectStore.resourceTypes;
 const inputs = { id: "acme/default/inputs.v1", reach: "acme", parts: { account: "acme", location: "default", name: "inputs.v1" } };
 
-test("reading is the only permission, which every function of a bucket needs", () => {
-  expect(bucket.permissions).toEqual(["read"]);
+test("a grant can read or write a bucket, and its own five functions need only read", () => {
+  expect(bucket.permissions).toEqual(["read", "write"]);
   expect(bucket.requires).toEqual({ get: "read", list: "read", create: "read", update: "read", remove: "read" });
 });
 
-test("each operation needs the read grant on the bucket its id names, and takes no other id", () => {
+test("reading an object needs read, writing or removing one needs write, on the bucket its id names, and none takes another id", () => {
   const operations: Readonly<Record<string, OperationDefinition>> = bucket.operations;
   const asked = Object.entries(operations).map(([name, { requires, authorizeOn, idArguments }]) => ({ name, requires, authorizeOn, idArguments }));
   expect(asked).toEqual([
     { name: "getObject", requires: "read", authorizeOn: "resource", idArguments: [] },
     { name: "listObjects", requires: "read", authorizeOn: "resource", idArguments: [] },
+    { name: "putObject", requires: "write", authorizeOn: "resource", idArguments: [] },
+    { name: "removeObject", requires: "write", authorizeOn: "resource", idArguments: [] },
   ]);
 });
 
@@ -70,8 +72,8 @@ test("a listing is of every bucket the store shows, and no change moves a bucket
   expect(bucket.idAfterChanges(inputs, {})).toBe("unchanged");
 });
 
-test("calls the resource without a bucket id and returns the download link", async () => {
-  const ready = { status: "ready" as const, url: "https://storage.example/object", expiresAt: 1900000000000 };
+test("calls the resource without a bucket id and returns the download link and the object's version", async () => {
+  const ready = { status: "ready" as const, url: "https://storage.example/object", expiresAt: 1900000000000, version: "etag-1" };
   const client = objectStoreClient(
     {
       *call(input) {
@@ -104,13 +106,35 @@ test("returns a refusal and rejects an invalid download answer", async () => {
   const invalid = objectStoreClient(
     {
       *call() {
-        return { status: "ready", url: "file:///archive.zip", expiresAt: 1900000000000 };
+        return { status: "ready", url: "file:///archive.zip", expiresAt: 1900000000000, version: "etag-1" };
       },
     },
     "inputs",
   );
   const answer = await Effect.runPromise(Effect.result(Effect.gen(() => invalid.getObject("archive.zip"))));
   expect(answer._tag).toBe("Failure");
+});
+
+test("returns missing for an object the bucket doesn't hold, and rejects a download answer without a version", async () => {
+  const missing = objectStoreClient(
+    {
+      *call() {
+        return { status: "missing" };
+      },
+    },
+    "inputs",
+  );
+  expect(await Effect.runPromise(Effect.gen(() => missing.getObject("archive.zip")))).toEqual({ status: "missing" });
+
+  const unversioned = objectStoreClient(
+    {
+      *call() {
+        return { status: "ready", url: "https://storage.example/object", expiresAt: 1900000000000 };
+      },
+    },
+    "inputs",
+  );
+  expect(Result.isFailure(await Effect.runPromise(Effect.result(Effect.gen(() => unversioned.getObject("archive.zip")))))).toBe(true);
 });
 
 /** What a call answers, as it arrives: JSON, where a connector writes null. */
@@ -126,16 +150,151 @@ test("passes the continuation cursor and returns the last page", async () => {
           function: "listObjects",
           args: { prefix: "inputs/", cursor: "first-page" },
         });
-        return parseAnswer('{"status":"listed","objects":[{"key":"inputs/source.zip","size":42}],"cursor":null}');
+        return parseAnswer('{"status":"listed","objects":[{"key":"inputs/source.zip","size":42,"version":"etag-1"}],"cursor":null}');
       },
     },
     "inputs",
   );
   expect(await Effect.runPromise(Effect.gen(() => client.listObjects("inputs/", Option.some("first-page"))))).toEqual({
     status: "listed",
-    objects: [{ key: "inputs/source.zip", size: 42 }],
+    objects: [{ key: "inputs/source.zip", size: 42, version: "etag-1" }],
     nextCursor: Option.none(),
   });
+});
+
+test("rejects a listing answer whose object has no version", async () => {
+  const client = objectStoreClient(
+    {
+      *call() {
+        return parseAnswer('{"status":"listed","objects":[{"key":"inputs/source.zip","size":42}],"cursor":null}');
+      },
+    },
+    "inputs",
+  );
+  const answer = await Effect.runPromise(Effect.result(Effect.gen(() => client.listObjects("inputs/", Option.none()))));
+  expect(Result.isFailure(answer)).toBe(true);
+});
+
+/** Every byte value, so that the encoding is shown to carry binary content and not only text. */
+const everyByte = Uint8Array.from({ length: 256 }, (_, index) => index);
+const everyByteBase64 = Buffer.from(everyByte).toString("base64");
+
+test("writes an object only if it is still at the version given, sending its bytes base64-encoded", async () => {
+  const client = objectStoreClient(
+    {
+      *call(input) {
+        expect(input).toStrictEqual({
+          resource: "inputs",
+          module: "buckets",
+          function: "putObject",
+          args: { key: "notes/today.bin", bytesBase64: everyByteBase64, ifVersion: "etag-1" },
+        });
+        return parseAnswer('{"status":"written","version":"etag-2"}');
+      },
+    },
+    "inputs",
+  );
+  expect(await Effect.runPromise(Effect.gen(() => client.putObject("notes/today.bin", everyByte, Option.some("etag-1"))))).toEqual({
+    status: "written",
+    version: "etag-2",
+  });
+});
+
+/** What a call sends, written as JSON, where a client writes null. */
+const parseArguments = Schema.decodeSync(Schema.fromJsonString(Schema.Record(Schema.String, Schema.Unknown)));
+
+/** `sent` and `answered` are versions as JSON writes them, where none is null. */
+test.each([
+  { name: "a write built on an older version", maybeIfVersion: Option.some("etag-1"), sent: '"etag-1"', answered: '"etag-2"', existing: Option.some("etag-2") },
+  { name: "a create of a key that exists", maybeIfVersion: Option.none<string>(), sent: "null", answered: '"etag-2"', existing: Option.some("etag-2") },
+  { name: "a write to a key removed since", maybeIfVersion: Option.some("etag-1"), sent: '"etag-1"', answered: "null", existing: Option.none<string>() },
+])("answers conflict with the version the key holds instead: $name", async ({ maybeIfVersion, sent, answered, existing }) => {
+  const client = objectStoreClient(
+    {
+      *call(input) {
+        expect(input.args).toStrictEqual(parseArguments(`{"key":"notes/today.md","bytesBase64":"aGk=","ifVersion":${sent}}`));
+        return parseAnswer(`{"status":"conflict","currentVersion":${answered}}`);
+      },
+    },
+    "inputs",
+  );
+  const bytes = new TextEncoder().encode("hi");
+  expect(await Effect.runPromise(Effect.gen(() => client.putObject("notes/today.md", bytes, maybeIfVersion)))).toEqual({
+    status: "conflict",
+    existingVersion: existing,
+  });
+});
+
+test("creates an object when no version is given and the key is absent", async () => {
+  const client = objectStoreClient(
+    {
+      *call(input) {
+        expect(input.args).toStrictEqual(parseArguments('{"key":"notes/new.md","bytesBase64":"","ifVersion":null}'));
+        return { status: "written", version: "etag-1" };
+      },
+    },
+    "inputs",
+  );
+  expect(await Effect.runPromise(Effect.gen(() => client.putObject("notes/new.md", new Uint8Array(), Option.none())))).toEqual({
+    status: "written",
+    version: "etag-1",
+  });
+});
+
+test("removes an object only if it is still at the version given", async () => {
+  const removed = objectStoreClient(
+    {
+      *call(input) {
+        expect(input).toStrictEqual({
+          resource: "inputs",
+          module: "buckets",
+          function: "removeObject",
+          args: { key: "notes/today.md", ifVersion: "etag-1" },
+        });
+        return { status: "removed" };
+      },
+    },
+    "inputs",
+  );
+  expect(await Effect.runPromise(Effect.gen(() => removed.removeObject("notes/today.md", "etag-1")))).toEqual({ status: "removed" });
+
+  const conflict = objectStoreClient(
+    {
+      *call() {
+        return parseAnswer('{"status":"conflict","currentVersion":null}');
+      },
+    },
+    "inputs",
+  );
+  expect(await Effect.runPromise(Effect.gen(() => conflict.removeObject("notes/today.md", "etag-1")))).toEqual({
+    status: "conflict",
+    existingVersion: Option.none(),
+  });
+});
+
+test("returns a write's refusal, and rejects a write answer without the new version", async () => {
+  const refusal = { status: "unavailable" as const, reason: "R2 is down" };
+  const refused = objectStoreClient(
+    {
+      *call() {
+        return refusal;
+      },
+    },
+    "inputs",
+  );
+  expect(await Effect.runPromise(Effect.gen(() => refused.putObject("a.md", new Uint8Array(), Option.none())))).toEqual(refusal);
+  expect(await Effect.runPromise(Effect.gen(() => refused.removeObject("a.md", "etag-1")))).toEqual(refusal);
+
+  const invalid = objectStoreClient(
+    {
+      *call() {
+        return { status: "written" };
+      },
+    },
+    "inputs",
+  );
+  const answer = await Effect.runPromise(Effect.result(Effect.gen(() => invalid.putObject("a.md", new Uint8Array(), Option.none()))));
+  expect(Result.isFailure(answer)).toBe(true);
 });
 
 test("lists the first page without a bucket id or cursor, and returns the cursor of the next", async () => {
@@ -182,7 +341,12 @@ test("extractResourceProviderManifest and validateResourceProvider accept object
   expect(manifest.resourceTypes.map(({ name, idParts }) => ({ name, idParts }))).toEqual([
     { name: "bucket", idParts: Option.some(["account", "location", "name"]) },
   ]);
-  expect(manifest.resourceTypes.flatMap(({ operations }) => operations.map(({ name }) => name))).toEqual(["getObject", "listObjects"]);
+  expect(manifest.resourceTypes.flatMap(({ operations }) => operations.map(({ name }) => name))).toEqual([
+    "getObject",
+    "listObjects",
+    "putObject",
+    "removeObject",
+  ]);
 
   const published = Schema.encodeSync(ResourceProviderManifestSchema)(manifest);
   expect(Schema.decodeUnknownSync(ResourceProviderManifestSchema, { onExcessProperty: "error" })(published)).toEqual(manifest);
