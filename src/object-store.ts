@@ -1,5 +1,5 @@
 import { v, type Infer } from "convex/values";
-import { defineProvider, defineResourceType, segmentedId, unavailable, type ProviderComponentApi } from "jive-abstract-connector";
+import { defineResourceProvider, defineResourceType, segmentedId, unavailable, type ProviderComponentApi } from "jive-abstract-resource-provider";
 
 /** A bucket lives in an account and a location. Use "default" for a provider's default namespace. */
 export const bucketId = segmentedId({
@@ -14,7 +14,7 @@ export const bucketId = segmentedId({
 
 const bucketSpec = v.object({ account: v.string(), location: v.string(), name: v.string() });
 
-export const objectStore = defineProvider({
+export const objectStore = defineResourceProvider({
   kind: "object-store",
   resourceTypes: {
     bucket: defineResourceType({

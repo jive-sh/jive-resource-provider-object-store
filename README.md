@@ -1,4 +1,4 @@
-# jive-abstract-resource-provider-object-store
+# jive-resource-provider-object-store
 
 The Jive resource provider for object stores: buckets a workflow reads objects from. It defines what every object store
 looks like to Jive: its resource type, the permissions a grant can give on it, and the functions a connector exposes
@@ -6,9 +6,10 @@ for it. A connector for a real system, such as `jive-connector-cloudflare` for R
 downloads from every object store the same way, and the Jive app shows the same name for buckets on every object store
 connector's page. It also ships a typed client a workflow step calls.
 
-This package is a library with no sign-in and no CLI. Signing in, the gate that checks every call, and the
-`jive-connector` CLI that builds a connector belong to
-[jive-abstract-connector](https://github.com/jive-sh/jive-abstract-connector), which defines `defineProvider` and
+This package extends [`jive-abstract-resource-provider`](https://www.npmjs.com/package/jive-abstract-resource-provider),
+which defines `defineResourceProvider` and builds and validates resource provider contracts with the
+`jive-resource-provider` CLI. Signing in, the gate that checks every call, and the `jive-connector` CLI that builds a
+connector belong to [jive-abstract-connector](https://github.com/jive-sh/jive-abstract-connector), which defines
 `defineConnector`.
 
 ## Resource types
@@ -36,7 +37,7 @@ Declare `inputs` in the workflow's `resources` and give the step access to it an
 
 ```ts
 import { Resources } from "@jive-sh/workflow-platform";
-import { objectStoreClient } from "jive-abstract-resource-provider-object-store";
+import { objectStoreClient } from "jive-resource-provider-object-store";
 
 const resources = {
   inputs: { provider: "object-store", type: "bucket", permissions: ["read"] },
@@ -58,7 +59,7 @@ A connector lists this provider with every other provider its account offers, un
 
 ```ts
 import { defineConnector } from "jive-abstract-connector";
-import { objectStore } from "jive-abstract-resource-provider-object-store";
+import { objectStore } from "jive-resource-provider-object-store";
 
 export const connector = defineConnector({ providers: [objectStore], system });
 ```

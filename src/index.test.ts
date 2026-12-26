@@ -1,5 +1,11 @@
 import { expect, test } from "bun:test";
-import { Effect } from "effect";
+import { Effect, Result, Schema } from "effect";
+import {
+  extractResourceProviderManifest,
+  ResourceProviderManifestSchema,
+  validateResourceProvider,
+} from "jive-abstract-resource-provider";
+import * as providerModule from "./index";
 import { bucketId, objectStore, objectStoreClient } from "./index";
 
 test("declares object operations under the bucket's read grant", () => {
@@ -60,4 +66,29 @@ test("lists the first page without a bucket id or cursor", async () => {
     },
   }, "inputs");
   await Effect.runPromise(Effect.gen(() => client.listObjects("inputs/")));
+});
+
+test("extractResourceProviderManifest and validateResourceProvider accept objectStore", () => {
+  const extracted = extractResourceProviderManifest({
+    packageName: "jive-resource-provider-object-store",
+    entry: providerModule,
+  });
+  expect(Result.isSuccess(extracted)).toBe(true);
+  if (Result.isFailure(extracted)) return;
+
+  expect(extracted.success.kind).toBe("object-store");
+  expect(extracted.success.exportName).toBe("objectStore");
+  expect(extracted.success.resourceTypes.map((rt) => rt.name)).toEqual(["bucket"]);
+  expect(extracted.success.resourceTypes[0]?.idParts).toEqual(["account", "location", "name"]);
+  expect(extracted.success.resourceTypes[0]?.operations.map((op) => op.name)).toEqual(["getObject", "listObjects"]);
+  expect(() =>
+    Schema.decodeUnknownSync(ResourceProviderManifestSchema, { onExcessProperty: "error" })(extracted.success),
+  ).not.toThrow();
+
+  const validated = validateResourceProvider({
+    provider: objectStore,
+    exportName: "objectStore",
+    packageName: "jive-resource-provider-object-store",
+  });
+  expect(Result.isSuccess(validated)).toBe(true);
 });
