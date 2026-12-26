@@ -1,5 +1,5 @@
 import { v, type Infer } from "convex/values";
-import { defineResourceProvider, defineResourceType, segmentedId, unavailable, type ProviderComponentApi } from "jive-abstract-resource-provider";
+import { defineResourceProvider, defineResourceType, OPERATION_DEFAULTS, segmentedId, unavailable, type ComponentName, type ProviderComponentApi } from "jive-abstract-resource-provider";
 
 /** A bucket lives in an account and a location. Use "default" for a provider's default namespace. */
 export const bucketId = segmentedId({
@@ -28,15 +28,16 @@ export const objectStore = defineResourceProvider({
       id: bucketId,
       createdIn: {
         id: bucketId,
-        read: bucketId.ofParts,
-        write: (_spec, { parts }) => ({ account: parts["account"]!, location: parts["location"]!, name: parts["name"]! }),
+        readId: bucketId.fromParts,
+        write: (_spec, { parts }) => ({ account: parts.account, location: parts.location, name: parts.name }),
       },
-      listedIn: { id: null, read: () => "everything", write: (parent) => parent },
-      idAfter: () => "unchanged",
+      listedIn: "everything",
+      idAfterChanges: () => "unchanged",
       permissions: ["read"],
       requires: { get: "read", list: "read", create: "read", update: "read", remove: "read" },
       operations: {
         getObject: {
+          ...OPERATION_DEFAULTS,
           args: { key: v.string() },
           returns: v.union(
             v.object({ status: v.literal("ready"), url: v.string(), expiresAt: v.number() }),
@@ -45,6 +46,7 @@ export const objectStore = defineResourceProvider({
           requires: "read",
         },
         listObjects: {
+          ...OPERATION_DEFAULTS,
           args: { prefix: v.string(), cursor: v.optional(v.string()) },
           returns: v.union(
             v.object({
@@ -61,6 +63,6 @@ export const objectStore = defineResourceProvider({
   },
 });
 
-export type ObjectStoreComponentApi<Name extends string | undefined = string | undefined> = ProviderComponentApi<typeof objectStore, Name>;
+export type ObjectStoreComponentApi<Name extends ComponentName = ComponentName> = ProviderComponentApi<typeof objectStore, Name>;
 export type GetObjectResult = Infer<typeof objectStore.resourceTypes.bucket.operations.getObject.returns>;
 export type ListObjectsResult = Infer<typeof objectStore.resourceTypes.bucket.operations.listObjects.returns>;

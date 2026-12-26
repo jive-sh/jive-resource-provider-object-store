@@ -50,6 +50,9 @@ const bucket = objectStoreClient(calls, "inputs");
 const answer = yield* bucket.getObject(toolchainKey);
 ```
 
+The client's `listObjects(prefix, maybeCursor)` takes and answers its cursor as an Effect `Option`: pass `Option.none()` for the
+first page, then the `nextCursor` of each answer, which is none on the last page.
+
 On `ready`, stream the HTTPS GET on the worker before the URL expires. The organization dispatches the resource call,
 and the connector checks the grant and signs the URL, so the object's bytes go straight from storage to the worker.
 
