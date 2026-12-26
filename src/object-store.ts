@@ -50,7 +50,7 @@ export const objectStore = defineResourceProvider({
       listedIn: "everything",
       idAfterChanges: () => "unchanged",
       permissions: ["read", "write"],
-      requires: { get: "read", list: "read", create: "read", update: "read", remove: "read" },
+      requires: { create: "write", get: "read", list: "read", update: "write", remove: "write" },
       operations: {
         getObject: {
           ...OPERATION_DEFAULTS,

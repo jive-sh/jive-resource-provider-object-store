@@ -20,17 +20,21 @@ connector belong to [jive-abstract-connector](https://github.com/jive-sh/jive-ab
 
 | Type | Label | Module | Is | Permissions |
 | --- | --- | --- | --- | --- |
-| `bucket` | Buckets | `buckets` | A bucket whose objects a workflow can list, download, write and remove | `read` (get, list, `getObject`, `listObjects`), `write` (`putObject`, `removeObject`) |
+| `bucket` | Buckets | `buckets` | A bucket whose objects a workflow can list, download, write and remove | `read` (get, list, `getObject`, `listObjects`), `write` (create, update, remove, `putObject`, `removeObject`) |
 
 A bucket binding grants `read`, `write` or both on one bucket id, written `account/location/name`. The location is
-`default` when the store uses its default namespace. `write` covers the objects in a bucket, not the bucket itself.
+`default` when the store uses its default namespace. `read` lets a step look at the bucket and its objects; `write` lets
+it change them, the bucket itself included: creating, changing or removing a bucket needs `write`, as writing or
+removing an object does.
 
-| Function | Arguments beyond the bucket id | Answers |
-| --- | --- | --- |
-| `buckets.getObject` | `key` | `{ status: "ready", url, expiresAt, version }`, with expiry in Unix milliseconds, or `{ status: "missing" }` |
-| `buckets.listObjects` | `prefix` and an optional `cursor` | `{ status: "listed", objects: [{ key, size, version }], cursor }`, with size in bytes and a null cursor on the last page |
-| `buckets.putObject` | `key`, `bytesBase64` and `ifVersion` | `{ status: "written", version }` with the new version, or `{ status: "conflict", currentVersion }` |
-| `buckets.removeObject` | `key` and `ifVersion` | `{ status: "removed" }`, or `{ status: "conflict", currentVersion }` |
+| Function | Needs | Arguments beyond the bucket id | Answers |
+| --- | --- | --- | --- |
+| `buckets.get`, `buckets.list` | `read` | none; `list` takes an empty `parent` | The answers every resource type has: `found` or `missing`, and `listed` |
+| `buckets.create`, `buckets.update`, `buckets.remove` | `write` | `create` takes the bucket's spec, `update` empty `changes` | The answers every resource type has; a connector may refuse them |
+| `buckets.getObject` | `read` | `key` | `{ status: "ready", url, expiresAt, version }`, with expiry in Unix milliseconds, or `{ status: "missing" }` |
+| `buckets.listObjects` | `read` | `prefix` and an optional `cursor` | `{ status: "listed", objects: [{ key, size, version }], cursor }`, with size in bytes and a null cursor on the last page |
+| `buckets.putObject` | `write` | `key`, `bytesBase64` and `ifVersion` | `{ status: "written", version }` with the new version, or `{ status: "conflict", currentVersion }` |
+| `buckets.removeObject` | `write` | `key` and `ifVersion` | `{ status: "removed" }`, or `{ status: "conflict", currentVersion }` |
 
 Every function can also return `refused` or `unavailable` with a reason.
 

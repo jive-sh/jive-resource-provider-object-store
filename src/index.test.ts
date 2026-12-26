@@ -12,9 +12,9 @@ import { bucketId, objectStore, objectStoreClient } from "./index";
 const { bucket } = objectStore.resourceTypes;
 const inputs = { id: "acme/default/inputs.v1", reach: "acme", parts: { account: "acme", location: "default", name: "inputs.v1" } };
 
-test("a grant can read or write a bucket, and its own five functions need only read", () => {
+test("reading a bucket needs read, and creating, changing or removing one needs write", () => {
   expect(bucket.permissions).toEqual(["read", "write"]);
-  expect(bucket.requires).toEqual({ get: "read", list: "read", create: "read", update: "read", remove: "read" });
+  expect(bucket.requires).toEqual({ create: "write", get: "read", list: "read", update: "write", remove: "write" });
 });
 
 test("reading an object needs read, writing or removing one needs write, on the bucket its id names, and none takes another id", () => {
