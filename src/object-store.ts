@@ -55,7 +55,21 @@ export const objectStore = defineResourceProvider({
         getObject: {
           ...OPERATION_DEFAULTS,
           args: { key: v.string() },
-          returns: v.union(v.object({ status: v.literal("ready"), url: v.string(), expiresAt: v.number(), version: v.string() }), missing, unavailable),
+          returns: v.union(
+            v.object({
+              status: v.literal("ready"),
+              url: v.string(),
+              expiresAt: v.number(),
+              /**
+               * The request headers the download must send with `url`, exactly, by name; empty when there are none. A
+               * connector signs them into the link, so the store refuses a download of any other version of the object.
+               */
+              headers: v.record(v.string(), v.string()),
+              version: v.string(),
+            }),
+            missing,
+            unavailable,
+          ),
           requires: "read",
         },
         listObjects: {

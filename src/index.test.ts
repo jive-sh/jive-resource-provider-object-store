@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { Effect, Option, Result, Schema } from "effect";
+import { Array as Arr, Effect, Option, pipe, Record, Result, Schema } from "effect";
 import {
   extractResourceProviderManifest,
   ResourceProviderManifestSchema,
@@ -72,8 +72,14 @@ test("a listing is of every bucket the store shows, and no change moves a bucket
   expect(bucket.idAfterChanges(inputs, {})).toBe("unchanged");
 });
 
-test("calls the resource without a bucket id and returns the download link and the object's version", async () => {
-  const ready = { status: "ready" as const, url: "https://storage.example/object", expiresAt: 1900000000000, version: "etag-1" };
+test("calls the resource without a bucket id and returns the download link, the headers to send with it, and the object's version", async () => {
+  const ready = {
+    status: "ready" as const,
+    url: "https://storage.example/object",
+    expiresAt: 1900000000000,
+    headers: { "if-match": '"etag-1"' },
+    version: "etag-1",
+  };
   const client = objectStoreClient(
     {
       *call(input) {
@@ -106,7 +112,7 @@ test("returns a refusal and rejects an invalid download answer", async () => {
   const invalid = objectStoreClient(
     {
       *call() {
-        return { status: "ready", url: "file:///archive.zip", expiresAt: 1900000000000, version: "etag-1" };
+        return { status: "ready", url: "file:///archive.zip", expiresAt: 1900000000000, headers: {}, version: "etag-1" };
       },
     },
     "inputs",
@@ -129,12 +135,65 @@ test("returns missing for an object the bucket doesn't hold, and rejects a downl
   const unversioned = objectStoreClient(
     {
       *call() {
-        return { status: "ready", url: "https://storage.example/object", expiresAt: 1900000000000 };
+        return { status: "ready", url: "https://storage.example/object", expiresAt: 1900000000000, headers: {} };
       },
     },
     "inputs",
   );
   expect(Result.isFailure(await Effect.runPromise(Effect.result(Effect.gen(() => unversioned.getObject("archive.zip")))))).toBe(true);
+});
+
+test("returns no headers to send when the connector has none", async () => {
+  const ready = { status: "ready" as const, url: "https://storage.example/object", expiresAt: 1900000000000, headers: {}, version: "etag-1" };
+  const client = objectStoreClient(
+    {
+      *call() {
+        return ready;
+      },
+    },
+    "inputs",
+  );
+  expect(await Effect.runPromise(Effect.gen(() => client.getObject("archive.zip")))).toEqual(ready);
+});
+
+const readyWithoutHeaders = { status: "ready", url: "https://storage.example/object", expiresAt: 1900000000000, version: "etag-1" };
+
+test.each([
+  { name: "says nothing of the headers to send", answer: readyWithoutHeaders },
+  { name: "has a header whose value is no text", answer: { ...readyWithoutHeaders, headers: { "if-match": 1 } } },
+])("rejects a download answer that $name", async ({ answer }) => {
+  const client = objectStoreClient(
+    {
+      *call() {
+        return answer;
+      },
+    },
+    "inputs",
+  );
+  expect(Result.isFailure(await Effect.runPromise(Effect.result(Effect.gen(() => client.getObject("archive.zip")))))).toBe(true);
+});
+
+test("the published contract's ready download answer names the headers to send as a map of text to text", () => {
+  const manifest = Result.getOrThrow(
+    validateResourceProvider({
+      packageName: "jive-resource-provider-object-store",
+      maybeConfiguredKind: Option.none(),
+      provider: objectStore,
+      exportName: "objectStore",
+    }),
+  );
+  const maybeHeaders = pipe(
+    Arr.findFirst(
+      manifest.resourceTypes.flatMap(({ operations }) => operations),
+      ({ name }) => name === "getObject",
+    ),
+    Option.flatMap(({ returns }) => (returns.type === "union" ? Option.some(returns.value) : Option.none())),
+    Option.flatMap((members) => Arr.findFirst(members, (member) => member.type === "object" && Record.has(member.value, "url"))),
+    Option.flatMap((ready) => (ready.type === "object" ? Record.get(ready.value, "headers") : Option.none())),
+  );
+  expect(maybeHeaders).toEqual(
+    Option.some({ fieldType: { type: "record", keys: { type: "string" }, values: { fieldType: { type: "string" }, optional: false } }, optional: false }),
+  );
 });
 
 /** What a call answers, as it arrives: JSON, where a connector writes null. */

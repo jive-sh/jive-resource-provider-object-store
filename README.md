@@ -31,7 +31,7 @@ removing an object does.
 | --- | --- | --- | --- |
 | `buckets.get`, `buckets.list` | `read` | none; `list` takes an empty `parent` | The answers every resource type has: `found` or `missing`, and `listed` |
 | `buckets.create`, `buckets.update`, `buckets.remove` | `write` | `create` takes the bucket's spec, `update` empty `changes` | The answers every resource type has; a connector may refuse them |
-| `buckets.getObject` | `read` | `key` | `{ status: "ready", url, expiresAt, version }`, with expiry in Unix milliseconds, or `{ status: "missing" }` |
+| `buckets.getObject` | `read` | `key` | `{ status: "ready", url, expiresAt, headers, version }`, with expiry in Unix milliseconds and `headers` a map of header name to value, or `{ status: "missing" }` |
 | `buckets.listObjects` | `read` | `prefix` and an optional `cursor` | `{ status: "listed", objects: [{ key, size, version }], cursor }`, with size in bytes and a null cursor on the last page |
 | `buckets.putObject` | `write` | `key`, `bytesBase64` and `ifVersion` | `{ status: "written", version }` with the new version, or `{ status: "conflict", currentVersion }` |
 | `buckets.removeObject` | `write` | `key` and `ifVersion` | `{ status: "removed" }`, or `{ status: "conflict", currentVersion }` |
@@ -41,6 +41,10 @@ Every function can also return `refused` or `unavailable` with a reason.
 - **Version.** The connector's own value for one state of an object (R2's ETag). Every answer that gives a version
   gives the same value for the same state. Compare versions only for equality and pass them back; never read meaning
   into one.
+- **A version names content, not a write.** Two writes of identical bytes give the same version. So an object that
+  was removed and then created again with the same bytes has the version it had before, and a write or removal built
+  on that version succeeds against the new object. A step that must know no one else wrote in between can't tell that
+  from the version alone.
 - **`ifVersion`.** The version a write or removal was built on. `putObject` takes `null` to mean the key must hold no
   object yet, which is how an object is created. The write or removal happens only if the key holds that version at
   that moment, as one step.
@@ -50,9 +54,24 @@ Every function can also return `refused` or `unavailable` with a reason.
   them about a third larger: `jive-abstract-organization` caps a call's arguments at 200,000 bytes, so an object
   written through an organization can be up to about 149,000 bytes.
 
-Request a fresh URL when retrying an expired download; a download can return HTTP 404 if the object was removed after
-the link was signed. The signed URL lets anyone holding it download the object until it expires, so keep it out of
-logs and persisted workflow outputs.
+### Downloading an object
+
+`ready` answers a signed `url` and the `headers` to send with it. Send a GET to the `url` with those headers, each
+name and value exactly as answered; `headers` is empty when the connector needs none. A connector signs the headers
+into the link, so a download that leaves one out or changes it is refused with HTTP 403.
+
+The headers tie the link to the `version` it was answered with: for R2, `jive-connector-cloudflare` answers
+`if-match` with that version, so the download serves the bytes of that version or none.
+
+| The download answers | Because | Do |
+| --- | --- | --- |
+| 200 | The object is still at `version` | Use the bytes |
+| 412 | The object changed, or is being removed, since the link was issued | Call `getObject` again |
+| 404 | The object is gone | Treat it as missing |
+| 403 | The link expired, or its headers weren't sent exactly as answered | Call `getObject` again and send its headers |
+
+The signed URL lets anyone holding it download the object until it expires, so keep it, and its headers, out of logs
+and persisted workflow outputs.
 
 ### Example: two edits of the same object
 
@@ -101,7 +120,7 @@ Declare only `["read"]` for a step that never writes.
 
 | Method | Answers |
 | --- | --- |
-| `getObject(key)` | `ready` with the download `url`, `expiresAt` and `version`, or `missing` |
+| `getObject(key)` | `ready` with the download `url`, `expiresAt`, the `headers` to send with it and `version`, or `missing` |
 | `listObjects(prefix, maybeCursor)` | `listed` with `objects` (each `key`, `size` and `version`) and `nextCursor` |
 | `putObject(key, bytes, maybeIfVersion)` | `written` with the new `version`, or `conflict` with `existingVersion` |
 | `removeObject(key, ifVersion)` | `removed`, or `conflict` with `existingVersion` |
@@ -121,8 +140,19 @@ if (written.status === "conflict") {
 }
 ```
 
-On `ready`, stream the HTTPS GET on the worker before the URL expires. The organization dispatches the resource call,
-and the connector checks the grant and signs the URL, so the object's bytes go straight from storage to the worker.
+On `ready`, stream the HTTPS GET on the worker before the URL expires, sending the answer's `headers` with it (see
+[Downloading an object](#downloading-an-object)). The organization dispatches the resource call, and the connector
+checks the grant and signs the URL, so the object's bytes go straight from storage to the worker.
+
+```ts
+import { HttpClient } from "effect/http";
+
+const object = yield* bucket.getObject("notes/today.md");
+if (object.status === "ready") {
+  const response = yield* HttpClient.get(object.url, { headers: object.headers });
+  // response.status 412: the object changed since the link was issued; call getObject again.
+}
+```
 
 ## Implementing it
 

@@ -26,6 +26,7 @@ const getObjectAnswer = Schema.Union([
     status: Schema.Literal("ready"),
     url: Schema.String.check(Schema.isPattern(/^https:\/\//)),
     expiresAt: Schema.Finite,
+    headers: Schema.Record(Schema.String, Schema.String),
     version: Schema.String,
   }),
   Schema.Struct({ status: Schema.Literal("missing") }),
