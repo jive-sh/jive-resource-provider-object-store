@@ -50,6 +50,10 @@ export const objectStore = defineResourceProvider({
       listedIn: "everything",
       idAfterChanges: () => "unchanged",
       permissions: ["read", "write"],
+      permissionCapabilities: {
+        read: ["Read bucket details and list buckets", "List objects in the bucket by key prefix", "Download objects from the bucket"],
+        write: ["Create, update, and remove buckets", "Write and replace objects in the bucket", "Remove objects from the bucket"],
+      },
       requires: { create: "write", get: "read", list: "read", update: "write", remove: "write" },
       operations: {
         getObject: {

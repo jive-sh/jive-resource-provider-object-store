@@ -27,6 +27,9 @@ A bucket binding grants `read`, `write` or both on one bucket id, written `accou
 it change them, the bucket itself included: creating, changing or removing a bucket needs `write`, as writing or
 removing an object does.
 
+`bucket` also declares `permissionCapabilities` (0.5.0): concise, plain-English bullet points for `read` and `write`
+describing the actions each permission grants, published in the provider manifest for grant review and inspection.
+
 | Function | Needs | Arguments beyond the bucket id | Answers |
 | --- | --- | --- | --- |
 | `buckets.get`, `buckets.list` | `read` | none; `list` takes an empty `parent` | The answers every resource type has: `found` or `missing`, and `listed` |

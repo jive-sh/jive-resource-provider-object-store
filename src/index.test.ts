@@ -17,6 +17,23 @@ test("reading a bucket needs read, and creating, changing or removing one needs 
   expect(bucket.requires).toEqual({ create: "write", get: "read", list: "read", update: "write", remove: "write" });
 });
 
+test("every resource type declares non-empty permissionCapabilities covering all of its permissions", () => {
+  for (const resourceType of Object.values(objectStore.resourceTypes)) {
+    const capabilities: Readonly<Record<string, ReadonlyArray<string>>> = resourceType.permissionCapabilities;
+    const entries = Object.entries(capabilities);
+    expect(entries.map(([permission]) => permission)).toEqual([...resourceType.permissions]);
+    for (const [, bullets] of entries) {
+      expect(bullets.length).toBeGreaterThan(0);
+      for (const bullet of bullets) expect(bullet.trim().length).toBeGreaterThan(0);
+    }
+  }
+
+  expect(bucket.permissionCapabilities).toEqual({
+    read: ["Read bucket details and list buckets", "List objects in the bucket by key prefix", "Download objects from the bucket"],
+    write: ["Create, update, and remove buckets", "Write and replace objects in the bucket", "Remove objects from the bucket"],
+  });
+});
+
 test("reading an object needs read, writing or removing one needs write, on the bucket its id names, and none takes another id", () => {
   const operations: Readonly<Record<string, OperationDefinition>> = bucket.operations;
   const asked = Object.entries(operations).map(([name, { requires, authorizeOn, idArguments }]) => ({ name, requires, authorizeOn, idArguments }));
@@ -407,7 +424,14 @@ test("extractResourceProviderManifest and validateResourceProvider accept object
     "removeObject",
   ]);
 
+  expect(manifest.resourceTypes.map(({ name, permissionCapabilities }) => ({ name, permissionCapabilities }))).toEqual([
+    { name: "bucket", permissionCapabilities: Option.some(bucket.permissionCapabilities) },
+  ]);
+
   const published = Schema.encodeSync(ResourceProviderManifestSchema)(manifest);
+  expect(published.resourceTypes.map((rt) => ({ name: rt.name, permissionCapabilities: Option.fromUndefinedOr(rt.permissionCapabilities) }))).toEqual([
+    { name: "bucket", permissionCapabilities: Option.some(bucket.permissionCapabilities) },
+  ]);
   expect(Schema.decodeUnknownSync(ResourceProviderManifestSchema, { onExcessProperty: "error" })(published)).toEqual(manifest);
 
   const validated = validateResourceProvider({ ...source, provider: objectStore, exportName: "objectStore" });
